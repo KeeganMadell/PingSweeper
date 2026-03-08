@@ -24,11 +24,6 @@ git clone https://github.com/KeeganMadell/PingSweeper.git
 cd PingSweeper
 ```
 
-2. Ensure the script is executable:
-```bash
-chmod +x ping_sweep.py
-```
-
 ## Usage
 
 Run the script with Python:
