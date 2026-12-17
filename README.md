@@ -1,87 +1,148 @@
-# PingSweeper
+# Net Sentinel
 
-A fast, concurrent network scanner that discovers active hosts on your local network by performing ping sweeps. PingSweeper automatically detects your local network and scans all 254 addresses in the /24 subnet to identify connected devices.
+Net Sentinel is a Windows 10/11 command-line LAN host discovery and monitoring
+tool. It uses Windows `ping` without requiring administrator rights and keeps
+its scanning logic separate from the CLI so a later GUI can reuse the core.
 
-## Features
+> Only scan networks you own or have permission to test. ICMP-filtered devices
+> may not respond, so an unresponsive host is not proof that a device is absent.
 
-- **Automatic Network Detection**: Automatically determines your local IP address and network prefix
-- **Concurrent Scanning**: Uses multi-threading (50 concurrent workers) for fast network scans
-- **Real-time Progress**: Displays scanning progress and discovers hosts as they respond
-- **Efficient**: Only pings each host once with a 1-second timeout
-- **Detailed Reporting**: Shows scan duration, number of responsive hosts, and timestamps
+## Requirements and installation
 
-## Requirements
+- Windows 10 or 11
+- Python 3.11 or newer
+- No third-party runtime packages
 
-- Python 3.6+
-- `ping` utility (available by default on Linux, macOS, and Windows)
-- Linux or macOS (uses `ping -c` flag for single count)
+From the project directory, create and activate a virtual environment, then
+install the project:
 
-## Installation
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install .
+```
 
-1. Clone or download this repository:
-```bash
-git clone https://github.com/KeeganMadell/PingSweeper.git
-cd PingSweeper
+To install the test dependency and run the test suite:
+
+```powershell
+python -m pip install ".[test]"
+python -m pytest
+```
+
+You can also run the script directly without installing:
+
+```powershell
+python .\net_sentinel.py --help
 ```
 
 ## Usage
 
-Run the script with Python:
+When no target is supplied, Net Sentinel discovers an active IPv4 adapter and
+scans its subnet. If multiple adapters are eligible (for example, a VPN and a
+physical adapter), select one explicitly:
 
-```bash
-python3 ping_sweep.py
+```powershell
+net-sentinel
+net-sentinel --list-interfaces
+net-sentinel --interface "Wi-Fi"
 ```
 
-### Example Output
+Targets can be individual IPv4 addresses, CIDRs, inclusive ranges, or a
+comma-separated mix:
 
+```powershell
+net-sentinel 192.168.1.25
+net-sentinel 192.168.1.0/24
+net-sentinel 192.168.1.10-50
+net-sentinel 192.168.1.1,192.168.1.10-20,10.0.0.0/30
 ```
-Starting...
 
-Local IP detected: 192.168.1.45
-Scanning network 192.168.1.0/24
+Common options:
 
+```text
+--workers 100             Maximum concurrent pings (1-512)
+--timeout 1.0             Seconds per ping attempt (0.05-60)
+--retries 1               Additional attempts after the first
+--ports                   Check common TCP ports on responsive hosts
+--ports 22,80,443         Check only the listed TCP ports
+--watch 30                Repeat every 30 seconds; report changes only
+--csv results.csv         Export results as CSV
+--json results.json       Export results as JSON
+--text results.txt        Export a readable table
+--label MAC=NAME          Save a friendly device label
+--verbose                 Show diagnostic logging
+```
+
+Networks larger than `/16` produce a warning and require `--allow-large`.
+Scans are capped at one million addresses. Target parsing supports `/31` and
+`/32` networks; the normal network and broadcast addresses are excluded for
+larger subnets.
+
+Device history is stored at `%APPDATA%\NetSentinel\devices.json`, keyed by MAC
+address. Labels can be set while scanning, for example:
+
+```powershell
+net-sentinel 192.168.1.0/24 --label "00-1B-63-00-00-01=Office printer"
+```
+
+The device diff reports newly seen devices, devices that went offline, devices
+that returned, and IP changes. A scan interrupted with Ctrl+C retains completed
+results and does not mark unscanned devices offline.
+
+### Example output
+
+```text
+Scanning 254 target(s)...
+[+] 192.168.1.1 responded
 Progress: 254/254
-[+] 192.168.1.1 is alive
-[+] 192.168.1.5 is alive
-[+] 192.168.1.45 is alive
-[+] 192.168.1.100 is alive
+IP             RTT ms  TTL  OS GUESS  MAC                VENDOR  HOSTNAME  PORTS  LABEL
+-------------  ------  ---  --------  -----------------  ------  --------  -----  -----
+192.168.1.1    1.2     64   Linux/Unix 00:1B:63:00:00:01  Apple   router    80     Gateway
 
-Scan complete.
-4 host(s) responded.
-Ping sweep started at: 14:23:45
-Finished at: 14:23:52
-
-Total scan time: 7.34 seconds
+1 host(s) responded; 254/254 target(s) completed.
 ```
 
-## How It Works
+## Design and limitations
 
-1. **Network Detection**: Connects to a public DNS server (8.8.8.8) to determine your local IP address
-2. **Network Range**: Extracts the first three octets of your IP to determine the network range (e.g., 192.168.1.0/24)
-3. **Concurrent Pinging**: Uses ThreadPoolExecutor with 50 workers to ping all 254 addresses (1-254) simultaneously
-4. **Results**: Collects and displays responsive hosts with their IP addresses and scan timing
+- Adapter details come from structured Windows PowerShell
+  `Get-NetIPConfiguration` output. Ambiguous adapter selection is reported
+  rather than silently guessing.
+- A host counts as live only when the ping output contains a valid TTL echo
+  reply and the command exits successfully. Because response text varies by
+  Windows language, successful replies that omit the standard TTL marker may
+  not be recognized.
+- RTT and TTL-based OS family are approximate. TTL guesses cannot identify an
+  operating system reliably.
+- Hostnames use reverse DNS first and NetBIOS as a fallback. MAC addresses are
+  read from the local ARP cache and may be unavailable across routed networks.
+- Vendor lookup uses a small bundled offline OUI table. Unknown OUIs remain
+  blank; no online lookup is performed.
+- Port checks are optional, limited to TCP connect attempts, and do not exploit
+  or authenticate to services.
+- Watch mode can only identify a device by MAC when the ARP cache provides one.
 
-## Performance
+## Build a single-file executable
 
-- Typical scan time: 5-15 seconds depending on network load
-- 50 concurrent workers balance speed with system resource usage
-- 1-second timeout per ping prevents hanging on unreachable hosts
+Install PyInstaller and build from PowerShell in the project directory:
 
-## Notes
+```powershell
+python -m pip install pyinstaller
+pyinstaller --onefile --name NetSentinel `
+  --add-data "lanternsweep\core\oui.json;lanternsweep\core" `
+  net_sentinel.py
+```
 
-- This script scans only the local /24 subnet (Class C network)
-- Requires appropriate network permissions to send ping requests
-- Some networks may have ICMP filtering or rate limiting that affects results
-- The script counts IP addresses 1-254, excluding network (0) and broadcast (255) addresses
+The executable is written to `dist\NetSentinel.exe`. Run
+`dist\NetSentinel.exe --help` to inspect its options.
 
-## Troubleshooting
+## Project layout
 
-**"No such file or directory: ping"**: Ensure the `ping` utility is installed and accessible from your system PATH.
-
-**No hosts found**: Check your network connectivity or firewall settings that might block ICMP packets.
-
-**Permission denied**: On some systems, ping requires elevated privileges. Try running with `sudo`.
-
-## License
-
-This project is provided as-is for educational and network diagnostic purposes.
+```text
+lanternsweep/
+  cli/                 Arguments, progress, watch workflow
+  core/                Targets, adapters, scanner, enrichment, storage, reports
+tests/                 Offline unit tests
+net_sentinel.py        Script entry point
+pyproject.toml         Packaging and test configuration
+```
